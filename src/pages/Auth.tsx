@@ -22,27 +22,31 @@ const Auth = () => {
   const [signUpPassword, setSignUpPassword] = useState("");
 
   useEffect(() => {
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      (event, session) => {
-        setSession(session);
-        setUser(session?.user ?? null);
-        
-        if (session?.user) {
-          navigate("/dashboard");
-        }
-      }
-    );
-
-    supabase.auth.getSession().then(({ data: { session } }) => {
+  const { data: { subscription } } = supabase.auth.onAuthStateChange(
+    (event, session) => {
       setSession(session);
       setUser(session?.user ?? null);
-      if (session?.user) {
+      // ❌ remove navigate here — let handleSignIn control redirects
+    }
+  );
+
+  supabase.auth.getSession().then(({ data: { session } }) => {
+    setSession(session);
+    setUser(session?.user ?? null);
+    if (session?.user) {
+      const redirectPath = localStorage.getItem("redirectAfterLogin");
+      if (redirectPath) {
+        localStorage.removeItem("redirectAfterLogin");
+        navigate(redirectPath);
+      } else {
         navigate("/dashboard");
       }
-    });
+    }
+  });
 
-    return () => subscription.unsubscribe();
-  }, [navigate]);
+  return () => subscription.unsubscribe();
+}, [navigate]);
+
 
   const handleSignUp = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
@@ -76,23 +80,33 @@ const Auth = () => {
   };
 
   const handleSignIn = async (e: React.FormEvent<HTMLFormElement>) => {
-    e.preventDefault();
-    setLoading(true);
+  e.preventDefault();
+  setLoading(true);
 
-    const formData = new FormData(e.currentTarget);
-    const email = formData.get("signin-email") as string;
+  const formData = new FormData(e.currentTarget);
+  const email = formData.get("signin-email") as string;
 
-    const { error } = await supabase.auth.signInWithPassword({
-      email,
-      password: signInPassword,
-    });
+  const { error } = await supabase.auth.signInWithPassword({
+    email,
+    password: signInPassword,
+  });
 
-    setLoading(false);
+  setLoading(false);
 
-    if (error) {
-      toast.error(error.message);
+  if (error) {
+    toast.error(error.message);
+  } else {
+    const redirectPath = localStorage.getItem("redirectAfterLogin");
+    if (redirectPath) {
+      localStorage.removeItem("redirectAfterLogin");
+      navigate(redirectPath);
+    } else {
+      navigate("/dashboard");
     }
-  };
+  }
+};
+
+
 
   const handleForgotPassword = async (e: React.FormEvent) => {
     e.preventDefault();

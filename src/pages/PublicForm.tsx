@@ -24,6 +24,7 @@ interface Form {
   allow_multiple_submissions: boolean;
   allowed_email_domains: string[] | null;
   theme_color?: string;
+  is_quiz?: boolean; // Added this line
 }
 
 interface FormField {
@@ -35,12 +36,23 @@ interface FormField {
   options: string[] | null;
   position: number;
   page_number?: number;
+  correct_answer?: string | string[] | null; // ✅ Add this line
   file_upload_settings?: {
     allowedTypes?: string[];
     maxSize?: number;
     maxFiles?: number;
   };
 }
+
+interface FormResponse {
+  id: string;
+  form_id: string;
+  respondent_email: string;
+  submitted_at?: string;
+  score?: number; // ✅ Add this
+  total_questions?: number; // ✅ Add this
+}
+
 
 const PublicForm = () => {
   const { id } = useParams();
@@ -56,10 +68,27 @@ const PublicForm = () => {
   const [uploadingFiles, setUploadingFiles] = useState<Record<string, boolean>>({});
   const [uploadedFileNames, setUploadedFileNames] = useState<Record<string, string[]>>({});
   const [currentPage, setCurrentPage] = useState(1);
+  // ✅ Quiz-related states
+const [isQuiz, setIsQuiz] = useState(false);
+const [score, setScore] = useState<number | null>(null);
+const [totalQuizQuestions, setTotalQuizQuestions] = useState(0);
+const [showDetailedResults, setShowDetailedResults] = useState(false);
+const [domainError, setDomainError] = useState<string | null>(null);
+// ✅ Detect mobile view for responsive background behavior
+const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
+
+useEffect(() => {
+  const handleResize = () => setIsMobile(window.innerWidth < 768);
+  window.addEventListener("resize", handleResize);
+  return () => window.removeEventListener("resize", handleResize);
+}, []);
+
+
+
 
   const totalPages = Math.max(...fields.map(f => f.page_number || 1), 1);
   const currentPageFields = fields.filter(f => (f.page_number || 1) === currentPage);
-  const themeColor = form?.theme_color || '#F9423A';
+  //const themeColor = form?.theme_color || '#F9423A';
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
@@ -73,20 +102,47 @@ const PublicForm = () => {
     return () => subscription.unsubscribe();
   }, []);
 
-  useEffect(() => {
-    if (id) {
-      loadForm();
-      loadFields();
-      if (user) {
-        checkPreviousSubmission();
-      }
-    }
-  }, [id, user]);
+  // ✅ Check domain restriction once form + user are available
+useEffect(() => {
+  if (!form || !user?.email) return;
+
+  // If no restriction, clear error
+  if (!form.allowed_email_domains || form.allowed_email_domains.length === 0) {
+    setDomainError(null);
+    return;
+  }
+
+  const userDomain = user.email.split("@")[1]?.toLowerCase();
+  const allowedDomains = form.allowed_email_domains.map(d => d.toLowerCase().trim());
+
+  if (!allowedDomains.includes(userDomain)) {
+    setDomainError(`This form only accepts responses from: ${allowedDomains.join(", ")}`);
+  } else {
+    setDomainError(null);
+  }
+}, [form, user]);
+
+
+  // 1️⃣ Load form and fields when form ID changes
+useEffect(() => {
+  if (id) {
+    loadForm();
+    loadFields();
+  }
+}, [id]);
+
+// 2️⃣ Load previous answers when user is available and fields are loaded
+useEffect(() => {
+  if (id && user && fields.length > 0) {
+    loadPreviousAnswers();
+  }
+}, [id, user, fields]);
+
 
   const loadForm = async () => {
     const { data, error } = await supabase
       .from("forms")
-      .select("*")
+      .select("*") // This will now include is_quiz
       .eq("id", id)
       .eq("is_published", true)
       .maybeSingle();
@@ -110,78 +166,112 @@ const PublicForm = () => {
       .order("position");
 
     if (!error && data) {
-      setFields(data.map(field => ({
-        ...field,
-        options: field.options as string[] | null,
-        file_upload_settings: field.file_upload_settings as any,
-        page_number: field.page_number || 1
-      })));
-    }
+  setFields(
+    data.map((field: any) => ({
+      ...field,
+      options: Array.isArray(field.options)
+        ? field.options
+        : field.options
+        ? typeof field.options === "string"
+          ? JSON.parse(field.options)
+          : field.options
+        : [],
+      correct_answer: field.correct_answer ?? null, // ✅ works directly from jsonb
+      file_upload_settings:
+        typeof field.file_upload_settings === "string"
+          ? JSON.parse(field.file_upload_settings)
+          : field.file_upload_settings || null,
+      page_number: field.page_number || 1,
+    }))
+  );
+}
+
+    // ✅ Detect quiz mode
+const quizCount = data.filter((f) => (f as any)?.correct_answer).length;
+setIsQuiz(quizCount > 0);
+setTotalQuizQuestions(quizCount);
+
   };
 
   const handleFileUpload = async (fieldId: string, file: File, settings: any) => {
-    try {
-      // Validate file type
-      if (settings?.allowedTypes?.length > 0) {
-        const fileExt = '.' + file.name.split('.').pop()?.toLowerCase();
-        if (!settings.allowedTypes.includes(fileExt)) {
-          toast.error(`File type not allowed. Allowed: ${settings.allowedTypes.join(', ')}`);
-          return;
-        }
-      }
-
-      // Validate file size (settings.maxSize is in MB)
-      if (settings?.maxSize && file.size > settings.maxSize * 1024 * 1024) {
-        toast.error(`File size exceeds ${settings.maxSize}MB limit`);
+  try {
+    // Validate file type
+    if (settings?.allowedTypes?.length > 0) {
+      const fileExt = '.' + file.name.split('.').pop()?.toLowerCase();
+      if (!settings.allowedTypes.includes(fileExt)) {
+        toast.error(`File type not allowed. Allowed: ${settings.allowedTypes.join(', ')}`);
         return;
       }
-
-      // Check max files limit
-      const currentFileNames = uploadedFileNames[fieldId] || [];
-      const maxFiles = settings?.maxFiles || 1;
-      
-      if (currentFileNames.length >= maxFiles) {
-        toast.error(`Maximum ${maxFiles} file${maxFiles > 1 ? 's' : ''} allowed`);
-        return;
-      }
-
-      setUploadingFiles(prev => ({ ...prev, [fieldId]: true }));
-
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${Math.random()}.${fileExt}`;
-      const filePath = `${fileName}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('form-uploads')
-        .upload(filePath, file);
-
-      if (uploadError) {
-        toast.error("Failed to upload file");
-        return;
-      }
-
-      const { data: { publicUrl } } = supabase.storage
-        .from('form-uploads')
-        .getPublicUrl(filePath);
-
-      // Store file URL and name in arrays to support multiple files
-      const currentFiles = answers[fieldId] ? (Array.isArray(answers[fieldId]) ? answers[fieldId] : [answers[fieldId]]) : [];
-      
-      if (maxFiles > 1) {
-        setAnswers(prev => ({ ...prev, [fieldId]: [...currentFiles, publicUrl] }));
-        setUploadedFileNames(prev => ({ ...prev, [fieldId]: [...currentFileNames, file.name] }));
-      } else {
-        setAnswers(prev => ({ ...prev, [fieldId]: publicUrl }));
-        setUploadedFileNames(prev => ({ ...prev, [fieldId]: [file.name] }));
-      }
-      
-      toast.success("File uploaded successfully");
-    } catch (error) {
-      toast.error("Error uploading file");
-    } finally {
-      setUploadingFiles(prev => ({ ...prev, [fieldId]: false }));
     }
-  };
+
+    // Validate file size (settings.maxSize is in MB)
+    if (settings?.maxSize && file.size > settings.maxSize * 1024 * 1024) {
+      toast.error(`File size exceeds ${settings.maxSize}MB limit`);
+      return;
+    }
+
+    // Check max files limit
+    const currentFileNames = uploadedFileNames[fieldId] || [];
+    const maxFiles = settings?.maxFiles || 1;
+    if (currentFileNames.length >= maxFiles) {
+      toast.error(`Maximum ${maxFiles} file${maxFiles > 1 ? 's' : ''} allowed`);
+      return;
+    }
+
+    setUploadingFiles(prev => ({ ...prev, [fieldId]: true }));
+
+    // Build a safer unique filename to avoid collisions and encoding issues
+    const timestamp = Date.now();
+    const safeName = file.name.replace(/\s+/g, '_');
+    const filePath = `form-${id}/field-${fieldId}/${timestamp}-${safeName}`;
+
+    // Upload to Supabase
+    const { error: uploadError } = await supabase.storage
+      .from('form-uploads')
+      .upload(filePath, file, { upsert: true });
+
+    if (uploadError) {
+      console.error('Supabase upload error:', uploadError);
+      toast.error("Failed to upload file");
+      return;
+    }
+
+    // Get public URL for download/preview
+    const { data: { publicUrl } } = supabase.storage
+      .from('form-uploads')
+      .getPublicUrl(filePath);
+
+    // Debug: log returned URL
+    console.log('[upload] filePath:', filePath, 'publicUrl:', publicUrl);
+
+    // Store file URL (answers) and display name (uploadedFileNames)
+    const currentFiles = answers[fieldId] ? (Array.isArray(answers[fieldId]) ? answers[fieldId] : [answers[fieldId]]) : [];
+    const currentNames = uploadedFileNames[fieldId] || [];
+
+    if (maxFiles > 1) {
+      setAnswers(prev => ({ ...prev, [fieldId]: [...currentFiles, publicUrl] }));
+      setUploadedFileNames(prev => ({ ...prev, [fieldId]: [...currentNames, file.name] }));
+    } else {
+      setAnswers(prev => ({ ...prev, [fieldId]: publicUrl }));
+      setUploadedFileNames(prev => ({ ...prev, [fieldId]: [file.name] }));
+    }
+
+    // Expose for quick debugging in console
+    // @ts-ignore
+    window.__answers = { ...(window.__answers || {}), [fieldId]: Array.isArray(answers[fieldId]) ? answers[fieldId] : (answers[fieldId] ? [answers[fieldId]] : []) };
+    // @ts-ignore
+    window.__uploadedFileNames = { ...(window.__uploadedFileNames || {}), [fieldId]: [...(currentNames || []), file.name] };
+
+    toast.success("File uploaded successfully");
+  } catch (error) {
+    console.error('handleFileUpload error:', error);
+    toast.error("Error uploading file");
+  } finally {
+    setUploadingFiles(prev => ({ ...prev, [fieldId]: false }));
+  }
+};
+
+
 
   const handleRemoveFile = (fieldId: string, fileIndex?: number) => {
     if (fileIndex !== undefined) {
@@ -211,118 +301,292 @@ const PublicForm = () => {
     }
   };
 
-  const checkPreviousSubmission = async () => {
-    if (!user?.email) return;
 
-    const { data } = await supabase
+  const loadPreviousAnswers = async () => {
+  if (!user?.email || !id) return;
+
+  try {
+    // 1️⃣ Get the previous response for this user & form
+    const { data: responseData, error: responseError } = await supabase
       .from("form_responses")
-      .select("id")
+      .select("*")
       .eq("form_id", id)
       .eq("respondent_email", user.email)
       .maybeSingle();
 
-    setAlreadySubmitted(!!data);
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-
-    if (!user) {
-      toast.error("Please login to submit this form");
-      return;
-    }
-
-    // Check email domain restriction if set
-    if (form?.allowed_email_domains && form.allowed_email_domains.length > 0) {
-      const userDomain = user.email?.split('@')[1];
-      if (!userDomain || !form.allowed_email_domains.includes(userDomain)) {
-        toast.error(`This form only accepts responses from: ${form.allowed_email_domains.join(', ')}`);
-        return;
-      }
-    }
-    
-    // Validate required fields
-    const missingFields = fields
-      .filter(field => field.is_required && !answers[field.id])
-      .map(field => field.label);
-
-    if (missingFields.length > 0) {
-      toast.error(`Please fill in: ${missingFields.join(", ")}`);
-      return;
-    }
-
-    setSubmitting(true);
-
-    // Create response
-    const { data: response, error: responseError } = await supabase
-      .from("form_responses")
-      .insert({
-        form_id: id,
-        respondent_email: user.email,
-      })
-      .select()
-      .single();
-
     if (responseError) {
-      console.error("Response error:", responseError.message || responseError);
-      toast.error(`Failed to submit form: ${responseError.message || 'Please try again'}`);
-      setSubmitting(false);
+      console.error("Error fetching previous response:", responseError);
       return;
     }
 
-    if (!response) {
-      toast.error("Failed to create response");
-      setSubmitting(false);
+    console.log("[loadPreviousAnswers] responseData:", responseData);
+
+    if (!responseData) {
+      setAlreadySubmitted(false);
       return;
     }
 
-    // Create answers - filter out empty values
-    const answersToInsert = Object.entries(answers)
-      .filter(([_, answer]) => answer !== null && answer !== undefined && answer !== '')
-      .map(([fieldId, answer]) => {
-        const field = fields.find(f => f.id === fieldId);
-        return {
-          response_id: response.id,
-          field_id: fieldId,
-          answer_text: field?.field_type === 'file_upload' ? null : (typeof answer === "string" ? answer : JSON.stringify(answer)),
-          answer_file: field?.field_type === 'file_upload' ? answer : null,
-        };
-      });
+    setAlreadySubmitted(true);
 
-    // Only insert if there are answers
-    let answersError = null;
-    if (answersToInsert.length > 0) {
-      const result = await supabase
-        .from("response_answers")
-        .insert(answersToInsert);
-      answersError = result.error;
-    }
-
-    setSubmitting(false);
+    // 2️⃣ Fetch the answers for that response
+    const { data: answersData, error: answersError } = await supabase
+      .from("response_answers")
+      .select("*")
+      .eq("response_id", responseData.id);
 
     if (answersError) {
-      console.error("Answers error:", answersError.message || answersError);
-      toast.error(`Failed to save answers: ${answersError.message || 'Please try again'}`);
-    } else {
-      setSubmitted(true);
+      console.error("Error fetching previous answers:", answersError);
+      return;
     }
-  };
+
+    console.log("[loadPreviousAnswers] answersData:", answersData);
+
+    if (!answersData) return;
+
+    // 3️⃣ Populate answers state
+    const prevAnswers: Record<string, any> = {};
+    const prevFileNames: Record<string, string[]> = {};
+
+    answersData.forEach(ans => {
+      if (ans.answer_text) {
+        try {
+          // Try parsing JSON for checkboxes
+          const parsed = JSON.parse(ans.answer_text);
+          prevAnswers[ans.field_id] = Array.isArray(parsed) ? parsed : ans.answer_text;
+        } catch {
+          prevAnswers[ans.field_id] = ans.answer_text;
+        }
+      }
+      if (ans.answer_file) {
+        if (!prevAnswers[ans.field_id]) prevAnswers[ans.field_id] = [];
+        if (!prevFileNames[ans.field_id]) prevFileNames[ans.field_id] = [];
+        prevAnswers[ans.field_id].push(ans.answer_file);
+        prevFileNames[ans.field_id].push(ans.answer_file.split('/').pop() || 'file');
+      }
+    });
+
+    console.log("[loadPreviousAnswers] prevAnswers:", prevAnswers);
+    console.log("[loadPreviousAnswers] prevFileNames:", prevFileNames);
+
+    setAnswers(prevAnswers);
+    setUploadedFileNames(prevFileNames);
+
+  } catch (error) {
+    console.error("loadPreviousAnswers error:", error);
+  }
+};
+
+
+
+  //const checkPreviousSubmission = async () => {
+  //  if (!user?.email) return;
+
+  // const { data } = await supabase
+  //   .from("form_responses")
+  //   .select("id")
+  //  .eq("form_id", id)
+  //  .eq("respondent_email", user.email)
+  //  .maybeSingle();
+
+  //  setAlreadySubmitted(!!data);
+  // };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+  e.preventDefault();
+
+  if (!user) {
+    toast.error("Please login to submit this form");
+    return;
+  }
+
+  // ✅ Check email domain restriction
+  if (form?.allowed_email_domains?.length) {
+    const userDomain = user.email?.split("@")[1];
+    if (!form.allowed_email_domains.includes(userDomain)) {
+      toast.error(`Allowed domains: ${form.allowed_email_domains.join(", ")}`);
+      return;
+    }
+  }
+
+  // ✅ Validate required fields
+  const missingFields = fields.filter(f => {
+  if (!f.is_required) return false;
+  const val = answers[f.id];
+  if (val === null || val === undefined) return true;
+  if (typeof val === "string" && val.trim() === "") return true;
+  if (Array.isArray(val) && val.length === 0) return true;
+  return false;
+});
+
+if (missingFields.length > 0) {
+  toast.error(`Please fill in: ${missingFields.map(f => f.label).join(", ")}`);
+  return;
+}
+
+
+
+  setSubmitting(true);
+
+  // ✅ Calculate quiz score *before* inserting
+  let totalScore = 0;
+  let totalQuestions = 0;
+
+  if (form?.is_quiz) {
+    const quizFields = fields.filter(f =>
+      (f.field_type === "multiple_choice" || f.field_type === "checkbox") &&
+      f.correct_answer &&
+      (Array.isArray(f.correct_answer)
+        ? f.correct_answer.length > 0
+        : String(f.correct_answer).trim() !== "")
+    );
+
+    quizFields.forEach(f => {
+      const userAnswer = answers[f.id];
+      const correct = f.correct_answer;
+      if (Array.isArray(correct)) {
+        const userArray = Array.isArray(userAnswer)
+          ? userAnswer
+          : typeof userAnswer === "string"
+          ? [userAnswer]
+          : [];
+        if (
+          userArray.length === correct.length &&
+          userArray.every(a => correct.includes(a))
+        ) {
+          totalScore++;
+        }
+      } else if (
+        String(userAnswer || "").trim().toLowerCase() ===
+        String(correct || "").trim().toLowerCase()
+      ) {
+        totalScore++;
+      }
+    });
+
+    totalQuestions = quizFields.length;
+  }
+
+  // ✅ Insert single, final response with computed score
+  const { data: response, error: responseError } = await supabase
+    .from("form_responses")
+    .insert({
+      form_id: id,
+      respondent_email: user.email,
+      score: totalScore,
+      total_questions: totalQuestions,
+    })
+    .select()
+    .single();
+
+  if (responseError || !response) {
+    console.error("Response insert error:", responseError);
+    toast.error("Failed to save response");
+    setSubmitting(false);
+    return;
+  }
+
+  // ✅ Insert answers
+  const answersToInsert: any[] = [];
+
+Object.entries(answers).forEach(([fieldId, answer]) => {
+  const field = fields.find(f => f.id === fieldId);
+  if (!field) return;
+
+  if (field.field_type === "file_upload") {
+    // ✅ handle multiple file URLs
+    const fileArray = Array.isArray(answer) ? answer : [answer];
+    fileArray.forEach(fileUrl => {
+      answersToInsert.push({
+        response_id: response.id,
+        field_id: fieldId,
+        answer_text: null,
+        answer_file: fileUrl,
+      });
+    });
+  } else {
+    // ✅ handle regular text, number, checkbox, etc.
+    answersToInsert.push({
+      response_id: response.id,
+      field_id: fieldId,
+      answer_text:
+        typeof answer === "string"
+          ? answer
+          : JSON.stringify(answer),
+      answer_file: null,
+    });
+  }
+});
+
+
+  if (answersToInsert.length > 0) {
+    const { error: answersError } = await supabase
+      .from("response_answers")
+      .insert(answersToInsert);
+
+    if (answersError) {
+      console.error("Answers error:", answersError);
+      toast.error("Failed to save answers");
+      setSubmitting(false);
+      return;
+    }
+  }
+
+  // ✅ Frontend reflect
+  setScore(totalScore);
+  setTotalQuizQuestions(totalQuestions);
+  setSubmitting(false);
+  setSubmitted(true);
+
+  console.log("✅ Score saved successfully:", { totalScore, totalQuestions });
+};
+
+
+
 
   const renderField = (field: FormField) => {
     const value = answers[field.id];
 
     switch (field.field_type) {
       case "short_text":
-      case "email":
-      case "number":
-        return (
-          <Input
-            type={field.field_type === "email" ? "email" : field.field_type === "number" ? "number" : "text"}
-            value={value || ""}
-            onChange={(e) => setAnswers({ ...answers, [field.id]: e.target.value })}
-            required={field.is_required}
-          />
-        );
+case "email":
+case "number":
+  return (
+    <Input
+      type={field.field_type === "email" ? "email" : field.field_type === "number" ? "text" : "text"} // Use text for number for better control
+      value={value || ""}
+      onChange={(e) => {
+        let val = e.target.value;
+
+        if (field.field_type === "number") {
+          // Allow empty string
+          if (val === "" || /^\d*\.?\d*$/.test(val)) {
+            setAnswers({ ...answers, [field.id]: val });
+          }
+        } else if (field.field_type === "email") {
+          setAnswers({ ...answers, [field.id]: val });
+        } else {
+          setAnswers({ ...answers, [field.id]: val });
+        }
+      }}
+      onBlur={() => {
+        if (field.field_type === "number" && value !== undefined && value !== "") {
+          const num = Number(value);
+          if (isNaN(num)) {
+            toast.error(`Please enter a valid number for "${field.label}"`);
+            setAnswers({ ...answers, [field.id]: "" });
+          }
+        } else if (field.field_type === "email" && value) {
+          const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+          if (!emailRegex.test(value)) {
+            toast.error(`Please enter a valid email for "${field.label}"`);
+            setAnswers({ ...answers, [field.id]: "" });
+          }
+        }
+      }}
+      required={field.is_required}
+    />
+  );
+
 
       case "long_text":
         return (
@@ -435,21 +699,39 @@ const PublicForm = () => {
         return (
           <div className="space-y-3">
             {/* Display uploaded files */}
-            {currentFileNames.map((fileName, index) => (
-              <div key={index} className="flex items-center gap-2 p-3 border rounded-lg bg-muted/30 shadow-sm">
-                <FileText className="w-5 h-5 text-primary shrink-0" />
-                <span className="flex-1 text-sm truncate">{fileName}</span>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleRemoveFile(field.id, index)}
-                  className="h-8 w-8 p-0 shrink-0"
-                >
-                  <X className="w-4 h-4" />
-                </Button>
-              </div>
-            ))}
+            {currentFileNames.map((fileName, index) => {
+  const fileUrl = Array.isArray(answers[field.id])
+    ? answers[field.id][index]
+    : answers[field.id];
+
+  return (
+    <div key={index} className="flex items-center gap-2 p-3 border rounded-lg bg-muted/30 shadow-sm">
+      <FileText className="w-5 h-5 text-primary shrink-0" />
+      {fileUrl ? (
+        <a
+          href={fileUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="flex-1 text-sm truncate text-blue-600 hover:underline"
+        >
+          {fileName}
+        </a>
+      ) : (
+        <span className="flex-1 text-sm truncate">{fileName}</span>
+      )}
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => handleRemoveFile(field.id, index)}
+        className="h-8 w-8 p-0 shrink-0"
+      >
+        <X className="w-4 h-4" />
+      </Button>
+    </div>
+  );
+})}
+
             
             {/* Show upload button if can add more files */}
             {canAddMore && (
@@ -544,14 +826,49 @@ const PublicForm = () => {
             <p className="text-muted-foreground mb-4">
               Please login to submit this form
             </p>
-            <Button onClick={() => navigate('/auth')} size="lg">
-              Go to Login
-            </Button>
+            <Button
+  onClick={() => {
+    // Save current full location so we can return after login
+    localStorage.setItem("redirectAfterLogin", window.location.pathname + window.location.search);
+    navigate('/auth');
+  }}
+  size="lg"
+>
+  Go to Login
+</Button>
+
           </CardContent>
         </Card>
       </div>
     );
   }
+
+  if (domainError) {
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-muted/10 to-background p-4">
+      <Card className="max-w-md w-full text-center border border-red-300">
+        <CardContent className="pt-6">
+          <X className="w-16 h-16 text-red-500 mx-auto mb-4" />
+          <h2 className="text-2xl font-bold mb-2 text-red-600">Access Restricted</h2>
+          <p className="text-muted-foreground mb-2">{domainError}</p>
+          <p className="text-sm text-muted-foreground mb-4">
+            You’re logged in as <b>{user?.email}</b>
+          </p>
+          <Button
+            variant="outline"
+            onClick={async () => {
+              await supabase.auth.signOut();
+              navigate('/auth');
+            }}
+          >
+            Switch Account
+          </Button>
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
 
   if (alreadySubmitted && !form.allow_multiple_submissions) {
     return (
@@ -570,54 +887,148 @@ const PublicForm = () => {
   }
 
   if (submitted) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-muted/10 to-background p-4">
-        <Card className="max-w-md w-full text-center">
-          <CardContent className="pt-6">
-            <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
-              <CheckCircle2 className="w-10 h-10 text-primary" />
-            </div>
-            <h2 className="text-2xl font-bold mb-2">Thank You!</h2>
-            <p className="text-muted-foreground mb-4">
-              {form.confirmation_message}
-            </p>
-            <div className="flex flex-col gap-2">
-              {form.allow_multiple_submissions && (
-                <Button 
-                  onClick={() => {
-                    setSubmitted(false);
-                    setAnswers({});
-                    setCurrentPage(1);
-                    setUploadedFileNames({});
-                    window.scrollTo(0, 0);
-                  }} 
-                  variant="default"
-                  className="gap-2"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  Retake Form
-                </Button>
-              )}
-              <Button 
-                onClick={() => navigate('/')} 
-                variant="link" 
-                className="text-blue-500 hover:underline"
+  return (
+    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-background via-muted/10 to-background p-4">
+      <Card className="max-w-md w-full text-center">
+        <CardContent className="pt-6">
+          <div className="w-16 h-16 rounded-full bg-primary/10 flex items-center justify-center mx-auto mb-4">
+            <CheckCircle2 className="w-10 h-10 text-primary" />
+          </div>
+          <h2 className="text-2xl font-bold mb-2">Thank You!</h2>
+          <p className="text-muted-foreground mb-4">
+            {form?.confirmation_message}
+          </p>
+
+          {isQuiz && (
+  <>
+    <div className="mb-4 text-lg font-semibold">
+      {score !== null && totalQuizQuestions > 0 ? (
+        <>Your Score: {score} / {totalQuizQuestions}</>
+      ) : (
+        <span className="text-muted-foreground italic">
+          Calculating your score...
+        </span>
+      )}
+    </div>
+    <Button
+      variant="outline"
+      onClick={() => setShowDetailedResults(true)}
+      disabled={score === null}
+    >
+      View Detailed Results
+    </Button>
+  </>
+)}
+
+
+          <div className="flex flex-col gap-2 mt-4">
+            {form?.allow_multiple_submissions && (
+              <Button
+                onClick={() => {
+                  setSubmitted(false);
+                  setAnswers({});
+                  setCurrentPage(1);
+                  setUploadedFileNames({});
+                  window.scrollTo(0, 0);
+                }}
+                variant="default"
+                className="gap-2"
               >
-                Return to home page
+                <RefreshCw className="w-4 h-4" />
+                Retake Form
               </Button>
+            )}
+            <Button
+              onClick={() => navigate("/")}
+              variant="link"
+              className="text-blue-500 hover:underline"
+            >
+              Return to home page
+            </Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* ✅ Detailed Quiz Result Modal */}
+      {showDetailedResults && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center z-50">
+          <Card className="max-w-2xl w-full p-6 relative">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="absolute top-3 right-3"
+              onClick={() => setShowDetailedResults(false)}
+            >
+              <X className="w-5 h-5" />
+            </Button>
+
+            <h3 className="text-xl font-bold mb-4 text-center">
+              Detailed Quiz Results
+            </h3>
+
+            <div className="space-y-4 overflow-y-auto max-h-[70vh] pr-2">
+              {fields.map((field) => {
+                if (!field.correct_answer) return null;
+                const userAnswer = answers[field.id];
+                const isCorrect = Array.isArray(field.correct_answer)
+                  ? Array.isArray(userAnswer) &&
+                    field.correct_answer.every((ans) => userAnswer.includes(ans)) &&
+                    userAnswer.length === field.correct_answer.length
+                  : String(userAnswer).trim() === String(field.correct_answer).trim();
+
+                return (
+                  <div
+                    key={field.id}
+                    className={`border p-3 rounded-md ${
+                      isCorrect ? "border-green-500" : "border-red-500"
+                    }`}
+                  >
+                    <p className="font-semibold">{field.label}</p>
+                    <p
+                      className={`mt-1 ${
+                        isCorrect ? "text-green-600" : "text-red-600"
+                      }`}
+                    >
+                      Your Answer:{" "}
+                      {Array.isArray(userAnswer)
+                        ? userAnswer.join(", ")
+                        : userAnswer || "No answer"}
+                    </p>
+                    {!isCorrect && (
+                      <p className="mt-1 text-green-600">
+                        Correct Answer:{" "}
+                        {Array.isArray(field.correct_answer)
+                          ? field.correct_answer.join(", ")
+                          : field.correct_answer}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          </CardContent>
-        </Card>
-      </div>
-    );
-  }
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+}
+
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-background via-muted/10 to-background p-4 py-12">
+  <div
+    className="min-h-screen overflow-x-hidden transition-colors duration-500 p-4 py-12"
+    style={{
+      background: isMobile
+        ? `${form?.theme_color || "#F9423A"}33`
+        : `linear-gradient(to bottom, ${form?.theme_color || "#F9423A"}20, #ffffff)`
+    }}
+  >
+
+
       <div className="max-w-2xl mx-auto w-full px-2 sm:px-0">
         <Card 
           className="mb-6 border-t-4 overflow-hidden w-full" 
-          style={{ borderTopColor: themeColor }}
+          style={{ borderTopColor: form?.theme_color || "#F9423A" }}
         >
           {form.header_image && (
             <div className="w-full h-48 overflow-hidden">
@@ -699,7 +1110,8 @@ const PublicForm = () => {
                 variant="outline" 
                 onClick={() => setCurrentPage(p => p - 1)}
                 className="flex-1 min-w-[120px]"
-                style={{ borderColor: themeColor, color: themeColor }}
+                style={{ borderTopColor: form?.theme_color || '#F9423A' }}
+
               >
                 <span className="flex items-center gap-2">
                   <ChevronLeft className="w-4 h-4" /> Previous
@@ -707,36 +1119,39 @@ const PublicForm = () => {
               </Button>
             )}
           {currentPage < totalPages ? (
-              <Button 
-                type="button" 
-                onClick={() => {
-                  const requiredFields = currentPageFields.filter(f => f.is_required);
-                  const missingFields = requiredFields.filter(f => !answers[f.id]);
-                  if (missingFields.length > 0) {
-                    toast.error(`Please fill in required fields on this page`);
-                    return;
-                  }
-                  setCurrentPage(p => p + 1);
-                  window.scrollTo(0, 0);
-                }}
-                className="flex-1 min-w-[120px]"
-                style={{ backgroundColor: themeColor, color: 'white' }}
-              >
-                <span className="flex items-center gap-2">
-                  Next <ChevronRight className="w-4 h-4" />
-                </span>
-              </Button>
-            ) : (
-              <Button 
-                type="submit" 
-                size="lg" 
-                className="flex-1 min-w-[120px] transition-all hover:scale-[1.02]" 
-                style={{ backgroundColor: themeColor, color: 'white' }}
-                disabled={submitting}
-              >
-                {submitting ? "Submitting..." : "Submit"}
-              </Button>
-            )}
+  <Button 
+    type="button" 
+    onClick={() => {
+      // Only check required fields
+      const requiredFields = currentPageFields.filter(f => f.is_required);
+      const missingFields = requiredFields.filter(f => !answers[f.id]);
+      if (missingFields.length > 0) {
+        toast.error(`Please fill in required fields on this page`);
+        return;
+      }
+      // Move to next page
+      setCurrentPage(p => p + 1);
+      window.scrollTo(0, 0);
+    }}
+    className="flex-1 min-w-[120px]"
+    style={{ backgroundColor: form?.theme_color || '#F9423A', color: 'white' }}
+  >
+    <span className="flex items-center gap-2">
+      Next <ChevronRight className="w-4 h-4" />
+    </span>
+  </Button>
+) : (
+  <Button 
+    type="button" // change from "submit" to "button"
+    size="lg" 
+    className="flex-1 min-w-[120px] transition-all hover:scale-[1.02]" 
+    style={{ backgroundColor: form?.theme_color || '#F9423A', color: 'white' }}
+    disabled={submitting}
+    onClick={handleSubmit} // explicitly call submit
+  >
+    {submitting ? "Submitting..." : "Submit"}
+  </Button>
+)}
           </div>
         </form>
 

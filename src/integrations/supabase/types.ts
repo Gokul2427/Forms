@@ -68,34 +68,41 @@ export type Database = {
         ]
       }
       form_responses: {
-        Row: {
-          form_id: string
-          id: string
-          respondent_email: string | null
-          submitted_at: string
-        }
-        Insert: {
-          form_id: string
-          id?: string
-          respondent_email?: string | null
-          submitted_at?: string
-        }
-        Update: {
-          form_id?: string
-          id?: string
-          respondent_email?: string | null
-          submitted_at?: string
-        }
-        Relationships: [
-          {
-            foreignKeyName: "form_responses_form_id_fkey"
-            columns: ["form_id"]
-            isOneToOne: false
-            referencedRelation: "forms"
-            referencedColumns: ["id"]
-          },
-        ]
-      }
+  Row: {
+    id: string;
+    form_id: string;
+    respondent_email: string | null;
+    submitted_at: string | null;
+    score: number | null;
+    total_questions: number | null;
+  };
+  Insert: {
+    id?: string;
+    form_id: string;
+    respondent_email?: string | null;
+    submitted_at?: string | null;
+    score?: number | null;
+    total_questions?: number | null;
+  };
+  Update: {
+    id?: string;
+    form_id?: string;
+    respondent_email?: string | null;
+    submitted_at?: string | null;
+    score?: number | null;
+    total_questions?: number | null;
+  };
+  Relationships: [
+    {
+      foreignKeyName: "form_responses_form_id_fkey";
+      columns: ["form_id"];
+      isOneToOne: false;
+      referencedRelation: "forms";
+      referencedColumns: ["id"];
+    },
+  ];
+};
+
       forms: {
         Row: {
           allow_multiple_submissions: boolean | null
@@ -113,6 +120,7 @@ export type Database = {
           title: string
           updated_at: string
           user_id: string
+          is_quiz: boolean | null // ✅ added this line
         }
         Insert: {
           allow_multiple_submissions?: boolean | null
@@ -130,6 +138,7 @@ export type Database = {
           title?: string
           updated_at?: string
           user_id: string
+          is_quiz?: boolean | null // ✅ added this line
         }
         Update: {
           allow_multiple_submissions?: boolean | null
@@ -147,6 +156,7 @@ export type Database = {
           title?: string
           updated_at?: string
           user_id?: string
+          is_quiz?: boolean | null // ✅ added this line
         }
         Relationships: [
           {
@@ -167,6 +177,8 @@ export type Database = {
           id: string
           phone_number: string | null
           updated_at: string
+          has_seen_onboarding: boolean | null
+
         }
         Insert: {
           created_at?: string
@@ -176,6 +188,8 @@ export type Database = {
           id: string
           phone_number?: string | null
           updated_at?: string
+          has_seen_onboarding: boolean | null
+
         }
         Update: {
           created_at?: string
@@ -185,6 +199,8 @@ export type Database = {
           id?: string
           phone_number?: string | null
           updated_at?: string
+          has_seen_onboarding: boolean | null
+
         }
         Relationships: []
       }

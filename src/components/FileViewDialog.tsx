@@ -41,7 +41,7 @@ export const FileViewDialog = ({ isOpen, onClose, fileUrl, fileName }: FileViewD
             </div>
           ) : isPdf ? (
             <iframe
-              src={fileUrl}
+              src={`https://docs.google.com/gview?url=${encodeURIComponent(fileUrl)}&embedded=true`}
               className="w-full h-[70vh] rounded-lg bg-white"
               title={fileName}
             />

@@ -7,6 +7,8 @@ import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { toast } from "sonner";
 import { ArrowLeft, Loader2 } from "lucide-react";
+import confetti from "canvas-confetti";
+
 
 const Profile = () => {
   const navigate = useNavigate();
@@ -19,6 +21,33 @@ const Profile = () => {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const dualConfettiBurst = () => {
+  // Left burst
+  confetti({
+    particleCount: 80,
+    spread: 60,
+    origin: { x: 0, y: 0.8 },
+  });
+
+  // Right burst
+  setTimeout(() => {
+    confetti({
+      particleCount: 80,
+      spread: 60,
+      origin: { x: 1, y: 0.8 },
+    });
+  }, 150);
+
+  // Top shower
+  setTimeout(() => {
+    confetti({
+      particleCount: 120,
+      spread: 90,
+      origin: { x: 0.5, y: 0 },
+    });
+  }, 300);
+};
+
 
   useEffect(() => {
     loadProfile();
@@ -49,26 +78,41 @@ const Profile = () => {
   };
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSaving(true);
+  e.preventDefault();
+  setSaving(true);
 
-    const { error } = await supabase
-      .from("profiles")
-      .update({
-        full_name: fullName,
-        phone_number: phoneNumber || null,
-        date_of_birth: dateOfBirth || null,
-      })
-      .eq("id", user.id);
+  // 1️⃣ Get existing profile to check if onboarding was already seen
+  const { data: existingProfile } = await supabase
+    .from("profiles")
+    .select("has_seen_onboarding")
+    .eq("id", user.id)
+    .single();
 
-    setSaving(false);
+  // 2️⃣ Update user profile details
+  const { error } = await supabase
+    .from("profiles")
+    .update({
+      full_name: fullName,
+      phone_number: phoneNumber || null,
+      date_of_birth: dateOfBirth || null,
+      has_seen_onboarding: true, // Mark onboarding complete
+    })
+    .eq("id", user.id);
 
-    if (error) {
-      toast.error("Failed to update profile");
-    } else {
-      toast.success("Profile updated successfully");
+  setSaving(false);
+
+  if (error) {
+    toast.error("Failed to update profile");
+  } else {
+    toast.success("Profile updated successfully");
+
+    // 3️⃣ Only trigger confetti if this is the user's first completion
+    if (!existingProfile?.has_seen_onboarding) {
+      dualConfettiBurst();
     }
-  };
+  }
+};
+
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();

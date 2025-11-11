@@ -10,6 +10,7 @@ import PublicForm from "./pages/PublicForm";
 import Responses from "./pages/Responses";
 import Profile from "./pages/Profile";
 import NotFound from "./pages/NotFound";
+import QuizResult from "./pages/QuizResult";
 
 const queryClient = new QueryClient();
 
@@ -27,6 +28,7 @@ const App = () => (
           <Route path="/f/:id" element={<PublicForm />} />
           <Route path="/responses/:id" element={<Responses />} />
           <Route path="/profile" element={<Profile />} />
+          <Route path="/quiz-result/:formId" element={<QuizResult />} />
           {/* ADD ALL CUSTOM ROUTES ABOVE THE CATCH-ALL "*" ROUTE */}
           <Route path="*" element={<NotFound />} />
         </Routes>

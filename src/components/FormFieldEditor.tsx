@@ -7,6 +7,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { GripVertical, Trash2, Plus, X } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
 
 interface FormField {
   id?: string;
@@ -18,6 +19,8 @@ interface FormField {
   position: number;
   page_number?: number;
   file_upload_settings?: any;
+  correct_answer?: string | string[] | null;
+
 }
 
 interface FormFieldEditorProps {
@@ -28,6 +31,7 @@ interface FormFieldEditorProps {
   onDragStart: (index: number) => void;
   onDragOver: (index: number) => void;
   onDragEnd: () => void;
+  form?: { is_quiz?: boolean };
 }
 
 const FIELD_TYPES = [
@@ -51,6 +55,7 @@ export const FormFieldEditor = ({
   onDragStart,
   onDragOver,
   onDragEnd,
+  form,
 }: FormFieldEditorProps) => {
   const [options, setOptions] = useState<string[]>(
     field.options || (field.field_type === "multiple_choice" || field.field_type === "checkbox" 
@@ -208,6 +213,72 @@ export const FormFieldEditor = ({
                 </div>
               </div>
             )}
+
+            {form?.is_quiz && (field.field_type === "multiple_choice" || field.field_type === "checkbox") && (
+  <div className="mt-4 space-y-2 border-t pt-4">
+    <Label>Correct Answer</Label>
+
+    {/* 🔒 Prevent crash if options are missing */}
+    {!field.options || field.options.length === 0 ? (
+      <p className="text-xs text-muted-foreground italic">
+        Add options above before selecting a correct answer.
+      </p>
+    ) : field.field_type === "multiple_choice" ? (
+      // 🎯 Single Correct Answer (MCQ)
+      <Select
+        value={
+          Array.isArray(field.correct_answer)
+            ? field.correct_answer[0]
+            : (field.correct_answer as string) || undefined
+        }
+        onValueChange={(value) => onUpdate(index, { correct_answer: value })}
+      >
+        <SelectTrigger>
+          <SelectValue placeholder="Select correct answer" />
+        </SelectTrigger>
+        <SelectContent>
+          {(field.options || [])
+            .filter((opt) => opt && opt.trim() !== "")
+            .map((opt, idx) => (
+              <SelectItem key={idx} value={opt}>
+                {opt}
+              </SelectItem>
+            ))}
+        </SelectContent>
+      </Select>
+    ) : (
+      // ✅ Multiple Correct Answers (Checkbox)
+      <div className="space-y-2">
+        {(field.options || []).map((opt, idx) => {
+          const current = Array.isArray(field.correct_answer)
+            ? field.correct_answer
+            : typeof field.correct_answer === "string"
+            ? [field.correct_answer]
+            : [];
+          const isChecked = current.includes(opt);
+
+          return (
+            <div key={idx} className="flex items-center space-x-2">
+              <Checkbox
+                checked={isChecked}
+                onCheckedChange={(checked) => {
+                  const updated = checked
+                    ? [...current, opt]
+                    : current.filter((x) => x !== opt);
+                  onUpdate(index, { correct_answer: updated });
+                }}
+              />
+              <Label>{opt}</Label>
+            </div>
+          );
+        })}
+      </div>
+    )}
+  </div>
+)}
+
+
+
 
             {field.field_type === 'file_upload' && (
               <div className="space-y-3 pt-3 border-t">

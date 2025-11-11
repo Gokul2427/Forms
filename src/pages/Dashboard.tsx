@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { supabase } from "@/integrations/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -7,6 +7,10 @@ import { Plus, FileText, LogOut, Edit, BarChart3, Trash2 } from "lucide-react";
 import { ShareDialog } from "@/components/ShareDialog";
 import { FormTemplateSelector } from "@/components/FormTemplateSelector";
 import { ProfileSetupDialog } from "@/components/ProfileSetupDialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Info, Lightbulb } from "lucide-react";
+import confetti from "canvas-confetti";
+import { motion } from "framer-motion";
 import type { FormTemplate } from "@/data/formTemplates";
 import { toast } from "sonner";
 import type { User, Session } from "@supabase/supabase-js";
@@ -30,7 +34,16 @@ interface Form {
   submission_count: number;
   is_published: boolean;
   last_submission_at: string | null;
+  is_quiz?: boolean; // ✅ add this line
 }
+
+interface Profile {
+  full_name?: string | null;
+  phone_number?: string | null;
+  date_of_birth?: string | null;
+  has_seen_onboarding?: boolean | null;
+}
+
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -40,6 +53,10 @@ const Dashboard = () => {
   const [loading, setLoading] = useState(true);
   const [deleteFormId, setDeleteFormId] = useState<string | null>(null);
   const [showProfileSetup, setShowProfileSetup] = useState(false);
+  const [showCreateGuidelines, setShowCreateGuidelines] = useState(false);
+
+
+
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
@@ -65,26 +82,47 @@ const Dashboard = () => {
   }, [navigate]);
 
   useEffect(() => {
-    if (user) {
-      loadForms();
-      checkProfileSetup();
-    }
-  }, [user]);
+  let hasRun = false;
+  if (user && !hasRun) {
+    hasRun = true;
+    checkProfileSetup();
+    loadForms();
+  }
+}, [user]);
 
-  const checkProfileSetup = async () => {
-    if (!user) return;
-    
-    const { data: profile } = await supabase
+
+
+  
+const checkProfileSetup = async () => {
+  if (!user) return;
+
+  const { data: profile, error } = await supabase
+    .from("profiles")
+    .select("full_name, phone_number, date_of_birth, has_seen_onboarding")
+    .eq("id", user.id)
+    .single<Profile>();
+
+  if (error) {
+    console.error("Error fetching profile:", error);
+    return;
+  }
+
+  if (!profile?.full_name || !profile?.phone_number || !profile?.date_of_birth) {
+    // Show profile form dialog
+    setShowProfileSetup(true);
+  } else if (!profile?.has_seen_onboarding) {
+    // If user already has profile filled but never saw confetti
+    await supabase
       .from("profiles")
-      .select("full_name, phone_number, date_of_birth")
-      .eq("id", user.id)
-      .single();
+      .update({ has_seen_onboarding: true })
+      .eq("id", user.id);
 
-    // Show setup dialog if any required field is missing or null
-    if (!profile || !profile.full_name || !profile.phone_number || !profile.date_of_birth) {
-      setShowProfileSetup(true);
-    }
-  };
+    dualConfettiBurst();
+  }
+};
+
+
+
 
   const loadForms = async () => {
     if (!user) return;
@@ -92,7 +130,7 @@ const Dashboard = () => {
     setLoading(true);
     const { data, error } = await supabase
       .from("forms")
-      .select("id, title, description, created_at, updated_at, is_published, submission_count, last_submission_at")
+      .select("id, title, description, created_at, updated_at, is_published, submission_count, last_submission_at, is_quiz")
       .eq("user_id", user.id)
       .order("updated_at", { ascending: false });
 
@@ -109,6 +147,34 @@ const Dashboard = () => {
     await supabase.auth.signOut();
     navigate("/");
   };
+
+  const dualConfettiBurst = () => {
+  // Left burst
+  confetti({
+    particleCount: 80,
+    spread: 60,
+    origin: { x: 0, y: 0.8 }
+  });
+
+  // Right burst
+  setTimeout(() => {
+    confetti({
+      particleCount: 80,
+      spread: 60,
+      origin: { x: 1, y: 0.8 }
+    });
+  }, 150);
+
+  // Top shower
+  setTimeout(() => {
+    confetti({
+      particleCount: 120,
+      spread: 90,
+      origin: { x: 0.5, y: 0 }
+    });
+  }, 300);
+};
+
 
   const handleCreateForm = async () => {
     const { data, error } = await supabase
@@ -206,7 +272,14 @@ const Dashboard = () => {
               <h1 className="text-lg sm:text-2xl font-bold bg-gradient-to-r from-foreground to-foreground/70 bg-clip-text text-transparent break-words">Eduvanca Forms</h1>
             </div>
             <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
-              <Button variant="ghost" size="icon" onClick={() => navigate("/profile")} className="action-button p-1">
+              <Button
+  variant="ghost"
+  size="icon"
+  onClick={() => navigate("/profile")}
+  className="action-button p-1"
+>
+
+
                 <div className="w-9 h-9 rounded-full bg-primary flex items-center justify-center shadow-md hover:shadow-lg transition-shadow">
                   <span className="text-sm font-semibold text-white">
                     {user?.email?.charAt(0).toUpperCase()}
@@ -231,15 +304,24 @@ const Dashboard = () => {
               <h2 className="text-3xl sm:text-4xl font-bold bg-gradient-to-r from-primary to-primary-hover bg-clip-text text-transparent mb-2 break-words">My Forms</h2>
               <p className="text-muted-foreground text-sm sm:text-base break-words">Create, manage, and analyze your forms with enterprise-grade tools</p>
             </div>
-            <Button onClick={handleCreateForm} size="lg" className="action-button bg-gradient-to-r from-primary to-primary-hover hover:from-primary-hover hover:to-primary">
-              <Plus className="w-5 h-5 mr-2" />
-              Create New Form
-            </Button>
+            <Button
+  onClick={() => setShowCreateGuidelines(true)}
+
+  size="lg"
+  className="action-button bg-gradient-to-r from-primary to-primary-hover hover:from-primary-hover hover:to-primary"
+>
+  <Plus className="w-5 h-5 mr-2" />
+  Create New Form
+</Button>
+
+
           </div>
         </div>
 
         {/* Template Selector */}
         <FormTemplateSelector onSelectTemplate={handleTemplateSelect} />
+
+
 
         {/* Eduvanca Banner */}
         <div className="mb-8 mt-6 animate-fade-in-scale overflow-hidden">
@@ -251,17 +333,17 @@ const Dashboard = () => {
             <div className="relative z-10 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div className="flex-1">
                 <h2 className="text-2xl sm:text-3xl md:text-4xl font-bold text-white mb-3 break-words">
-                  Eduvanca: Business Suite for B2B Solutions
+                  Eduvanca: Build Your Business Like a Pro — Without a Big Team
                 </h2>
                 <p className="text-white/90 text-base sm:text-lg mb-4 max-w-3xl break-words">
-                  Cloud-based platform for seamless business operations and form management
+                  Collect data, track leads, send invoices, and stay organized. Eduvanca gives you the tools big companies use
                 </p>
                 <div className="flex gap-2 sm:gap-3 flex-wrap">
                   <div className="bg-white/10 backdrop-blur-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg">
                     <span className="text-white font-semibold text-xs sm:text-sm">Cloud-Based</span>
                   </div>
                   <div className="bg-white/10 backdrop-blur-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg">
-                    <span className="text-white font-semibold text-xs sm:text-sm">B2B Solutions</span>
+                    <span className="text-white font-semibold text-xs sm:text-sm">Easy to Use</span>
                   </div>
                   <div className="bg-white/10 backdrop-blur-sm px-3 sm:px-4 py-1.5 sm:py-2 rounded-lg">
                     <span className="text-white font-semibold text-xs sm:text-sm">Enterprise Ready</span>
@@ -318,13 +400,23 @@ const Dashboard = () => {
               >
                 <CardHeader>
                   <CardTitle className="flex items-start justify-between gap-2">
-                    <span className="line-clamp-1 break-words">{form.title}</span>
-                    {form.is_published && (
-                      <span className="text-xs bg-primary/10 text-primary px-2 py-1 rounded-full shrink-0">
-                        Published
-                      </span>
-                    )}
-                  </CardTitle>
+  <span className="line-clamp-1 break-words">{form.title}</span>
+
+  <div className="flex flex-col items-end gap-1 shrink-0">
+    {form.is_published && (
+      <span className="text-xs bg-primary/10 text-primary px-2 py-1 rounded-full">
+        Published
+      </span>
+    )}
+
+    {form.is_quiz && (
+      <span className="text-[11px] font-medium text-green-700 bg-green-50 border border-green-200 rounded-full px-2 py-0.5">
+        Quiz Form
+      </span>
+    )}
+  </div>
+</CardTitle>
+
                   <CardDescription className="line-clamp-2 break-words">
                     {form.description || "No description"}
                   </CardDescription>
@@ -381,6 +473,78 @@ const Dashboard = () => {
             ))}
           </div>
         )}
+        <Dialog open={showCreateGuidelines} onOpenChange={setShowCreateGuidelines}>
+  <DialogContent className="max-w-md p-6 rounded-2xl">
+    <DialogHeader className="flex items-center gap-2">
+      <Lightbulb className="w-5 h-5 text-yellow-500" />
+      <DialogTitle className="text-lg font-semibold">
+        Before You Create a New Form
+      </DialogTitle>
+    </DialogHeader>
+
+    <div className="text-sm space-y-2.5 mt-4 text-muted-foreground">
+  {[
+    {
+      text: (
+        <>
+          Give your form a <b>clear title</b> and short description.
+        </>
+      ),
+    },
+    {
+      text: (
+        <>
+          Enable <b>Quiz Form</b> only if you want scoring and correct answers.
+        </>
+      ),
+    },
+    {
+      text: (
+        <>
+          Use <b>Required</b> fields only where needed — don’t overload respondents.
+        </>
+      ),
+    },
+    {
+      text: (
+        <>You can add pages to create a multi-step form flow.</>
+      ),
+    },
+    {
+      text: (
+        <>Preview your form anytime before publishing.</>
+      ),
+    },
+  ].map((item, i) => (
+    <div key={i} className="flex items-center gap-2 leading-relaxed">
+      <Info className="w-4 h-4 text-primary shrink-0" />
+      <span>{item.text}</span>
+    </div>
+  ))}
+</div>
+
+
+    <DialogFooter className="mt-6 flex justify-end gap-2">
+      <Button
+        variant="outline"
+        onClick={() => setShowCreateGuidelines(false)}
+      >
+        Cancel
+      </Button>
+      <Button
+        onClick={() => {
+          setShowCreateGuidelines(false);
+          toast.success("Form creation started!");
+          handleCreateForm(); // ✅ Triggers your existing logic
+        }}
+        className="bg-primary text-white hover:opacity-90"
+      >
+        Got it, Create Form
+      </Button>
+    </DialogFooter>
+  </DialogContent>
+</Dialog>
+
       </main>
 
       {/* Delete Confirmation Dialog */}
@@ -409,6 +573,10 @@ const Dashboard = () => {
           userId={user.id}
         />
       )}
+      
+
+
+
     </div>
   );
 };
